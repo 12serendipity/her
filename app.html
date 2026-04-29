@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Memory Garden</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-side topbar-side-left" aria-hidden="true"></div>
+      <div class="status-chip" id="aiStatus">
+        <span class="status-audio" aria-hidden="true">
+          <span class="status-audio-bar"></span>
+          <span class="status-audio-bar"></span>
+          <span class="status-audio-bar"></span>
+          <span class="status-audio-bar"></span>
+        </span>
+        <span class="status-dot"></span>
+        <button class="model-trigger" id="modelTrigger" type="button" aria-haspopup="true" aria-expanded="false">
+          <span id="modelTriggerLabel">GPT-4o Mini</span>
+          <span class="model-trigger-caret">▾</span>
+        </button>
+      </div>
+      <div class="model-menu hidden" id="modelMenu">
+        <button class="model-option active" type="button" data-model-id="gpt-4o-mini">
+          <span class="model-option-name">GPT-4o Mini</span>
+          <span class="model-option-meta">Current default</span>
+        </button>
+        <button class="model-option" type="button" data-model-id="gpt-4.1-mini">
+          <span class="model-option-name">GPT-4.1 Mini</span>
+          <span class="model-option-meta">Config later</span>
+        </button>
+        <button class="model-option" type="button" data-model-id="glm-4.6v-flash">
+          <span class="model-option-name">GLM-4.6V-Flash</span>
+          <span class="model-option-meta">Config later</span>
+        </button>
+        <button class="model-option" type="button" data-model-id="custom-model">
+          <span class="model-option-name">Custom Model</span>
+          <span class="model-option-meta">Reserved slot</span>
+        </button>
+      </div>
+      <div class="topbar-side topbar-side-right">
+        <div class="floating-panel-wrap">
+          <div class="floating-panel-head">
+            <button class="floating-btn" id="panelToggle" type="button">
+              <span id="panelToggleIcon" class="panel-glyph" aria-hidden="true">
+                <span class="panel-glyph-line"></span>
+                <span class="panel-glyph-line"></span>
+                <span class="panel-glyph-line"></span>
+              </span>
+            </button>
+          </div>
+          <div class="control-panel" id="controlPanel">
+            <label class="control-row">
+              <span>Count</span>
+              <input id="particleCountControl" type="range" min="20000" max="120000" step="5000">
+            </label>
+            <label class="control-row">
+              <span>Dispersion</span>
+              <input id="dispersionControl" type="range" min="0.5" max="1.4" step="0.02">
+            </label>
+            <label class="control-row">
+              <span>Particle Size</span>
+              <input id="particleSizeControl" type="range" min="4" max="16" step="0.5">
+            </label>
+            <label class="control-row">
+              <span>Depth</span>
+              <input id="depthControl" type="range" min="20" max="140" step="2">
+            </label>
+            <label class="control-row">
+              <span>Radius</span>
+              <input id="interactionRadiusControl" type="range" min="30" max="140" step="2">
+            </label>
+            <label class="control-row">
+              <span>Flow</span>
+              <input id="flowStrengthControl" type="range" min="0" max="6" step="0.1">
+            </label>
+            <label class="control-row">
+              <span>Shape</span>
+              <input id="shapeRadiusControl" type="range" min="0.45" max="0.95" step="0.01">
+            </label>
+            <label class="control-row">
+              <span>Edge</span>
+              <input id="edgeNoiseControl" type="range" min="0" max="0.5" step="0.01">
+            </label>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="main-stage">
+      <section class="hero-pane" id="heroPane">
+        <canvas id="particleCanvas" aria-label="Particle image canvas"></canvas>
+
+        <div class="floating-reset-wrap">
+          <button class="floating-btn" id="resetViewBtn" type="button">Reset</button>
+        </div>
+
+        <div class="upload-card hidden" id="uploadCard">
+          <div class="upload-icon">^</div>
+          <h1>Share a Memory</h1>
+          <p>Upload an image to see it dissolved into living stardust.</p>
+          <button class="primary-btn" id="selectImageBtn">Select Image</button>
+          <input id="imageInput" type="file" accept="image/*" hidden />
+        </div>
+
+        <div class="chat-modal hidden" id="chatPanel">
+          <div class="chat-modal-head">
+            <button class="floating-action close" id="closeChatBtn" type="button">x</button>
+          </div>
+          <div class="subtitle-card" id="subtitleCard" role="button" tabindex="0" aria-label="Flip translation card">
+            <div class="subtitle-card-inner" id="subtitleCardInner">
+              <div class="subtitle-face subtitle-face-front">
+                <div class="subtitle-scroll">
+                  <div class="subtitle-main" id="subtitleMain">Waiting for conversation...</div>
+                </div>
+                <div class="subtitle-hint">Tap or swipe up/down to flip</div>
+              </div>
+              <div class="subtitle-face subtitle-face-back">
+                <div class="subtitle-scroll">
+                  <div class="subtitle-main subtitle-main-back" id="subtitleTranslation">Tap to translate</div>
+                </div>
+                <div class="subtitle-hint">Swipe again to return</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="bottom-composer hidden" id="bottomComposer">
+          <button class="voice-orb" id="micBtn" aria-label="Voice input" type="button">
+            <img class="voice-orb-image" src="./maikefeng.png" alt="" aria-hidden="true" />
+          </button>
+          <div class="composer">
+            <input id="messageInput" class="message-input" type="text" placeholder="Type here to continue the memory..." />
+            <button class="send-btn" id="sendBtn" type="button" aria-label="Send message">
+              <span class="send-plane-clean" aria-hidden="true"></span>
+            </button>
+          </div>
+          <button class="composer-hint" id="replaceImageBtn" type="button">TAP HERE TO UPLOAD PHOTO</button>
+        </div>
+
+        <div class="decision-modal hidden" id="endDecisionModal">
+          <div class="decision-card">
+            <h3>End this conversation?</h3>
+            <p>Choose whether this moment should enter the hallway as a memory.</p>
+            <div class="decision-actions">
+              <button class="floating-action" id="saveAndEndBtn" type="button">Save to Hallway</button>
+              <button class="floating-action danger" id="discardFlowBtn" type="button">Do Not Save</button>
+            </div>
+            <button class="ghost-link" id="cancelEndBtn" type="button">Cancel</button>
+          </div>
+        </div>
+
+        <div class="decision-modal hidden" id="discardConfirmModal">
+          <div class="decision-card">
+            <h3>Discard this conversation?</h3>
+            <p>This will end the chat and remove the particle cover snapshot for this session.</p>
+            <div class="decision-actions">
+              <button class="floating-action danger" id="confirmDiscardBtn" type="button">Yes, Discard</button>
+              <button class="floating-action" id="backToEndChoicesBtn" type="button">Go Back</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="memory-preview-modal hidden" id="memoryPreviewModal">
+          <div class="memory-preview-card">
+            <div class="memory-preview-loading hidden" id="memoryPreviewLoading">
+              <div class="memory-preview-spinner"></div>
+            </div>
+            <div class="memory-preview-head">
+              <div>
+                <h2 id="memoryPreviewTitle">Memory</h2>
+                <p id="memoryPreviewTime">Now</p>
+              </div>
+            </div>
+            <p class="memory-preview-summary" id="memoryPreviewSummary"></p>
+            <div class="memory-preview-dialogue" id="memoryPreviewDialogue"></div>
+            <div class="memory-preview-actions">
+              <button class="memory-preview-action discard" id="memoryPreviewDiscardBtn" type="button" aria-label="Do not save">×</button>
+              <button class="memory-preview-action copy" id="memoryPreviewCopyBtn" type="button" aria-label="Copy summary">⧉</button>
+              <button class="memory-preview-action approve" id="memoryPreviewSaveBtn" type="button" aria-label="Save memory">✓</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="memory-view hidden" id="memoryView">
+        <button class="floating-action close memory-close" id="closeMemoryViewBtn" type="button">x</button>
+        <div class="memory-grid" id="memoryGrid"></div>
+      </section>
+
+      <section class="memory-detail hidden" id="memoryDetail">
+        <div class="memory-detail-card">
+          <div class="memory-detail-head">
+            <div>
+              <h2 id="memoryDetailTitle">Memory</h2>
+              <p id="memoryDetailTime">Time</p>
+            </div>
+            <button class="floating-action close" id="closeMemoryDetailBtn" type="button">x</button>
+          </div>
+          <p class="memory-detail-summary" id="memoryDetailSummary"></p>
+          <div class="memory-dialogue" id="memoryDetailDialogue"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

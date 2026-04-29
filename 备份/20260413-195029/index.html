@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>星际流沙 - Interstellar Sand</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        @keyframes breathe {
+            0%, 100% { opacity: 0.6; transform: scale(0.98); }
+            50% { opacity: 1; transform: scale(1); }
+        }
+        .animate-breathe {
+            animation: breathe 3s ease-in-out infinite;
+        }
+        .glass {
+            background: rgba(255, 255, 255, 0.05);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        body {
+            background: radial-gradient(circle at center, #1a1a2e 0%, #0f0f1a 100%);
+            overflow: hidden;
+            margin: 0;
+            padding: 0;
+            height: 100vh;
+        }
+        .stars {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            background-image: radial-gradient(white, rgba(255,255,255,0.2) 2px, transparent 40px);
+            background-size: 100px 100px;
+            opacity: 0.1;
+            z-index: 0;
+        }
+        ::-webkit-scrollbar {
+            display: none;
+        }
+    </style>
+</head>
+<body class="text-white font-sans flex flex-col h-screen overflow-hidden">
+    <div class="stars"></div>
+
+    <!-- 顶部磨砂玻璃标题栏 -->
+    <header class="glass fixed top-0 w-full z-20 px-6 py-4 flex justify-between items-center">
+        <h1 class="text-xl font-light tracking-widest animate-breathe">INTERSTELLAR</h1>
+    </header>
+
+    <!-- 中间上传区域 -->
+    <main class="flex-1 flex items-center justify-center px-6 z-10 py-20">
+        <div id="dropZone" class="w-full h-full glass rounded-3xl flex flex-col items-center justify-center border-dashed border-2 border-white/10 relative overflow-hidden group transition-all duration-500">
+            <input type="file" id="imageInput" class="absolute inset-0 opacity-0 pointer-events-none" accept="image/*">
+        <div id="uploadPlaceholder" class="hidden"></div>
+            <canvas id="particleCanvas" class="absolute inset-0 w-full h-full hidden opacity-0 transition-opacity duration-1000"></canvas>
+        </div>
+    </main>
+
+    <aside class="glass fixed right-4 top-24 bottom-24 z-20 w-[min(320px,36vw)] min-w-[220px] rounded-[32px] px-5 py-5 flex flex-col gap-4 overflow-y-auto">
+        <div class="flex justify-end items-center">
+            <span id="physicsStatus" class="text-[10px] tracking-widest text-white/40 hidden">INTERACTIVE</span>
+        </div>
+
+        <div class="space-y-3 text-white/70 text-[11px]">
+            <label class="flex flex-col gap-1">
+                <span>Count</span>
+                <input id="particleCountControl" type="range" min="20000" max="120000" step="5000" class="w-full accent-white">
+            </label>
+            <label class="flex flex-col gap-1">
+                <span>Depth</span>
+                <input id="depthControl" type="range" min="20" max="140" step="2" class="w-full accent-white">
+            </label>
+            <label class="flex flex-col gap-1">
+                <span>Radius</span>
+                <input id="interactionRadiusControl" type="range" min="30" max="140" step="2" class="w-full accent-white">
+            </label>
+            <label class="flex flex-col gap-1">
+                <span>Flow</span>
+                <input id="flowStrengthControl" type="range" min="0" max="6" step="0.1" class="w-full accent-white">
+            </label>
+            <label class="flex flex-col gap-1">
+                <span>Shape</span>
+                <input id="shapeRadiusControl" type="range" min="0.45" max="0.95" step="0.01" class="w-full accent-white">
+            </label>
+            <label class="flex flex-col gap-1">
+                <span>Edge</span>
+                <input id="edgeNoiseControl" type="range" min="0" max="0.35" step="0.01" class="w-full accent-white">
+            </label>
+        </div>
+    </aside>
+
+    <div class="fixed bottom-6 left-1/2 -translate-x-1/2 z-20">
+        <button id="uploadBtn" class="glass px-8 py-4 rounded-full text-xs tracking-[0.28em] uppercase text-white/80 hover:text-white transition-colors shadow-[0_0_24px_rgba(255,255,255,0.08)]">
+            Upload Image
+        </button>
+    </div>
+
+    <script>
+        const imageInput = document.getElementById('imageInput');
+        const uploadPlaceholder = document.getElementById('uploadPlaceholder');
+        const particleCanvas = document.getElementById('particleCanvas');
+        const dropZone = document.getElementById('dropZone');
+        const uploadBtn = document.getElementById('uploadBtn');
+        const physicsStatus = document.getElementById('physicsStatus');
+        const particleCountControl = document.getElementById('particleCountControl');
+        const depthControl = document.getElementById('depthControl');
+        const interactionRadiusControl = document.getElementById('interactionRadiusControl');
+        const flowStrengthControl = document.getElementById('flowStrengthControl');
+        const shapeRadiusControl = document.getElementById('shapeRadiusControl');
+        const edgeNoiseControl = document.getElementById('edgeNoiseControl');
+
+        let imageData = null;
+        let particles = [];
+        let scene, camera, renderer, points;
+        let pointsGeometry, pointsMaterial;
+        let mouse = new THREE.Vector2(-9999, -9999);
+        let particleBounds = { width: 600, height: 600 };
+        const particleConfig = {
+            count: 100000,
+            depth: 80,
+            interactionRadius: 80,
+            pushStrength: 50,
+            flowStrength: 2,
+            flowSpeed: 0.1,
+            shapeRadius: 0.78,
+            edgeNoise: 0.14,
+            edgeSoftness: 0.18
+        };
+        const transformState = {
+            rotationX: 0,
+            rotationY: 0,
+            rotationVelocityX: 0,
+            rotationVelocityY: 0,
+            targetRotationX: 0,
+            targetRotationY: 0,
+            scale: 1,
+            scaleVelocity: 0,
+            targetScale: 1,
+            isDragging: false,
+            isPinching: false,
+            lastPointerX: 0,
+            lastPointerY: 0,
+            lastPinchDistance: 0,
+            lastPinchAngle: 0,
+            reboundStiffness: 0.02,
+            reboundDamping: 0.92,
+            dragSensitivityX: 0.0022,
+            dragSensitivityY: 0.0018,
+            wheelZoomStep: 0.08
+        };
+
+        // Shader 源码
+        const vertexShader = `
+            uniform float uTime;
+            uniform vec2 uMouse;
+            uniform float uRadius;
+            uniform float uPushStrength;
+            uniform float uFlowStrength;
+            uniform float uFlowSpeed;
+            attribute float aBrightness;
+            attribute vec3 aOriginalPosition;
+            varying vec3 vColor;
+            varying float vBrightness;
+
+            vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+            vec4 mod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+            vec4 permute(vec4 x) { return mod289(((x*34.0)+1.0)*x); }
+            vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
+            float snoise(vec3 v) {
+                const vec2 C = vec2(1.0/6.0, 1.0/3.0);
+                const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
+                vec3 i = floor(v + dot(v, C.yyy));
+                vec3 x0 = v - i + dot(i, C.xxx);
+                vec3 g = step(x0.yzx, x0.xyz);
+                vec3 l = 1.0 - g;
+                vec3 i1 = min(g.xyz, l.zxy);
+                vec3 i2 = max(g.xyz, l.zxy);
+                vec3 x1 = x0 - i1 + C.xxx;
+                vec3 x2 = x0 - i2 + C.yyy;
+                vec3 x3 = x0 - D.yyy;
+                i = mod289(i);
+                vec4 p = permute(permute(permute(i.z + vec4(0.0, i1.z, i2.z, 1.0)) + i.y + vec4(0.0, i1.y, i2.y, 1.0)) + i.x + vec4(0.0, i1.x, i2.x, 1.0));
+                vec4 j = p - 49.0 * floor(p * 0.02040816326);
+                vec4 x_ = floor(j * 0.14285714285);
+                vec4 y_ = floor(j - 7.0 * x_);
+                vec4 x = x_ * 0.14285714285 + 0.07142857142;
+                vec4 y = y_ * 0.14285714285 + 0.07142857142;
+                vec4 h = 1.0 - abs(x) - abs(y);
+                vec4 b0 = vec4(x.xy, y.xy);
+                vec4 b1 = vec4(x.zw, y.zw);
+                vec4 s0 = floor(b0)*2.0 + 1.0;
+                vec4 s1 = floor(b1)*2.0 + 1.0;
+                vec4 sh = -step(h, vec4(0.0));
+                vec4 a0 = b0.xzyw + s0.xzyw*sh.xxyy;
+                vec4 a1 = b1.xzyw + s1.xzyw*sh.zzww;
+                vec3 p0 = vec3(a0.xy, h.x);
+                vec3 p1 = vec3(a0.zw, h.y);
+                vec3 p2 = vec3(a1.xy, h.z);
+                vec3 p3 = vec3(a1.zw, h.w);
+                vec4 norm = taylorInvSqrt(vec4(dot(p0,p0), dot(p1,p1), dot(p2, p2), dot(p3,p3)));
+                p0 *= norm.x; p1 *= norm.y; p2 *= norm.z; p3 *= norm.w;
+                vec4 m = max(0.6 - vec4(dot(x0,x0), dot(x1,x1), dot(x2,x2), dot(x3,x3)), 0.0);
+                m = m * m;
+                return 42.0 * dot(m*m, vec4(dot(p0,x0), dot(p1,x1), dot(p2,x2), dot(p3,x3)));
+            }
+
+            vec3 curl(vec3 p) {
+                float e = 0.1;
+                float n1 = snoise(vec3(p.x, p.y + e, p.z));
+                float n2 = snoise(vec3(p.x, p.y - e, p.z));
+                float n3 = snoise(vec3(p.x, p.y, p.z + e));
+                float n4 = snoise(vec3(p.x, p.y, p.z - e));
+                float n5 = snoise(vec3(p.x + e, p.y, p.z));
+                float n6 = snoise(vec3(p.x - e, p.y, p.z));
+                return normalize(vec3(n1 - n2, n3 - n4, n5 - n6));
+            }
+
+            void main() {
+                vColor = color;
+                vBrightness = aBrightness;
+                vec3 pos = aOriginalPosition;
+
+                // 交互：流沙散开
+                float dist = distance(pos.xy, uMouse);
+                if(dist < uRadius) {
+                    float force = (1.0 - dist / uRadius);
+                    vec3 delta = pos - vec3(uMouse, 0.0);
+                    float deltaLength = length(delta);
+                    vec3 dir = deltaLength > 0.0001 ? delta / deltaLength : vec3(0.0, 0.0, 1.0);
+                    pos += dir * force * uPushStrength;
+                }
+
+                // 呼吸感
+                pos += curl(aOriginalPosition * 0.01 + uTime * uFlowSpeed) * uFlowStrength;
+
+                vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+                gl_Position = projectionMatrix * mvPosition;
+                gl_PointSize = (8.0 * aBrightness + 1.0) * (300.0 / -mvPosition.z);
+            }
+        `;
+
+        const fragmentShader = `
+            varying vec3 vColor;
+            varying float vBrightness;
+            void main() {
+                float dist = distance(gl_PointCoord, vec2(0.5));
+                if (dist > 0.5) discard;
+                float alpha = smoothstep(0.5, 0.1, dist) * (vBrightness * 0.6 + 0.4);
+                gl_FragColor = vec4(vColor, alpha);
+            }
+        `;
+
+        function updateRendererSize() {
+            if (!renderer || !camera) return;
+            const width = dropZone.clientWidth;
+            const height = dropZone.clientHeight;
+            if (!width || !height) return;
+            camera.aspect = width / height;
+            camera.updateProjectionMatrix();
+            renderer.setSize(width, height);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        }
+
+        function random2D(x, y) {
+            const value = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
+            return value - Math.floor(value);
+        }
+
+        function getOrganicMaskStrength(x, y, width, height) {
+            const nx = width > 1 ? x / (width - 1) : 0.5;
+            const ny = height > 1 ? y / (height - 1) : 0.5;
+            const centeredX = nx - 0.5;
+            const centeredY = ny - 0.5;
+            const aspect = width / Math.max(height, 1);
+            const adjustedX = centeredX * Math.max(1, aspect);
+            const adjustedY = centeredY * Math.max(1, 1 / aspect);
+            const radialDistance = Math.sqrt(adjustedX * adjustedX + adjustedY * adjustedY) * 2.0;
+            const noise = (random2D(nx * 37.0, ny * 53.0) - 0.5) * particleConfig.edgeNoise;
+            const maskRadius = particleConfig.shapeRadius + noise;
+            const softness = Math.max(0.01, particleConfig.edgeSoftness);
+            return THREE.MathUtils.clamp((maskRadius - radialDistance) / softness, 0, 1);
+        }
+
+        function refreshParticleSystem() {
+            if (!imageData) return;
+            generateParticles();
+        }
+
+        function clampScale(value) {
+            return THREE.MathUtils.clamp(value, 0.78, 1.45);
+        }
+
+        function getFlowUniformValue(sliderValue) {
+            const normalized = THREE.MathUtils.clamp(sliderValue / 6, 0, 1);
+            return 6 * Math.pow(normalized, 0.47);
+        }
+
+        function getPinchDistance(touchA, touchB) {
+            return Math.hypot(touchB.clientX - touchA.clientX, touchB.clientY - touchA.clientY);
+        }
+
+        function getPinchAngle(touchA, touchB) {
+            return Math.atan2(touchB.clientY - touchA.clientY, touchB.clientX - touchA.clientX);
+        }
+
+        function applyTransformSpring() {
+            const stiffness = transformState.reboundStiffness;
+            const damping = transformState.reboundDamping;
+
+            transformState.rotationVelocityX += (transformState.targetRotationX - transformState.rotationX) * stiffness;
+            transformState.rotationVelocityY += (transformState.targetRotationY - transformState.rotationY) * stiffness;
+            transformState.scaleVelocity += (transformState.targetScale - transformState.scale) * stiffness;
+
+            transformState.rotationVelocityX *= damping;
+            transformState.rotationVelocityY *= damping;
+            transformState.scaleVelocity *= damping;
+
+            transformState.rotationX += transformState.rotationVelocityX;
+            transformState.rotationY += transformState.rotationVelocityY;
+            transformState.scale = clampScale(transformState.scale + transformState.scaleVelocity);
+
+            if (points) {
+                points.rotation.x = transformState.rotationX;
+                points.rotation.y = transformState.rotationY;
+                points.scale.setScalar(transformState.scale);
+            }
+        }
+
+        function resetInteractionTargets() {
+            transformState.isDragging = false;
+            transformState.isPinching = false;
+            transformState.targetRotationX = 0;
+            transformState.targetRotationY = 0;
+            transformState.targetScale = 1;
+            transformState.lastPinchDistance = 0;
+            transformState.lastPinchAngle = 0;
+        }
+
+        function beginDrag(clientX, clientY) {
+            transformState.isDragging = true;
+            transformState.isPinching = false;
+            transformState.lastPointerX = clientX;
+            transformState.lastPointerY = clientY;
+        }
+
+        function updateDrag(clientX, clientY) {
+            const deltaX = clientX - transformState.lastPointerX;
+            const deltaY = clientY - transformState.lastPointerY;
+            transformState.lastPointerX = clientX;
+            transformState.lastPointerY = clientY;
+            transformState.targetRotationY += deltaX * transformState.dragSensitivityX;
+            transformState.targetRotationX += deltaY * transformState.dragSensitivityY;
+            transformState.targetRotationX = THREE.MathUtils.clamp(transformState.targetRotationX, -Math.PI, Math.PI);
+        }
+
+        function beginPinch(touchA, touchB) {
+            transformState.isDragging = false;
+            transformState.isPinching = true;
+            transformState.lastPinchDistance = getPinchDistance(touchA, touchB);
+            transformState.lastPinchAngle = getPinchAngle(touchA, touchB);
+        }
+
+        function updatePinch(touchA, touchB) {
+            const pinchDistance = getPinchDistance(touchA, touchB);
+            const pinchAngle = getPinchAngle(touchA, touchB);
+            if (transformState.lastPinchDistance > 0) {
+                const scaleDelta = pinchDistance / transformState.lastPinchDistance;
+                transformState.targetScale = clampScale(transformState.targetScale * scaleDelta);
+            }
+            const angleDelta = pinchAngle - transformState.lastPinchAngle;
+            transformState.targetRotationY += angleDelta * 0.6;
+            transformState.lastPinchDistance = pinchDistance;
+            transformState.lastPinchAngle = pinchAngle;
+        }
+
+        function syncControls() {
+            particleCountControl.value = String(particleConfig.count);
+            depthControl.value = String(particleConfig.depth);
+            interactionRadiusControl.value = String(particleConfig.interactionRadius);
+            flowStrengthControl.value = String(particleConfig.flowStrength);
+            shapeRadiusControl.value = String(particleConfig.shapeRadius);
+            edgeNoiseControl.value = String(particleConfig.edgeNoise);
+        }
+
+        function bindControls() {
+            syncControls();
+
+            particleCountControl.addEventListener('input', (event) => {
+                particleConfig.count = Number(event.target.value);
+                refreshParticleSystem();
+            });
+
+            depthControl.addEventListener('input', (event) => {
+                particleConfig.depth = Number(event.target.value);
+                refreshParticleSystem();
+            });
+
+            interactionRadiusControl.addEventListener('input', (event) => {
+                particleConfig.interactionRadius = Number(event.target.value);
+                if (pointsMaterial) pointsMaterial.uniforms.uRadius.value = particleConfig.interactionRadius;
+            });
+
+            flowStrengthControl.addEventListener('input', (event) => {
+                particleConfig.flowStrength = Number(event.target.value);
+                if (pointsMaterial) pointsMaterial.uniforms.uFlowStrength.value = getFlowUniformValue(particleConfig.flowStrength);
+            });
+
+            shapeRadiusControl.addEventListener('input', (event) => {
+                particleConfig.shapeRadius = Number(event.target.value);
+                refreshParticleSystem();
+            });
+
+            edgeNoiseControl.addEventListener('input', (event) => {
+                particleConfig.edgeNoise = Number(event.target.value);
+                refreshParticleSystem();
+            });
+        }
+
+        function updateStatus() {
+            physicsStatus.textContent = imageData ? 'TUNING' : 'INTERACTIVE';
+        }
+
+        function init() {
+            scene = new THREE.Scene();
+            const width = dropZone.clientWidth;
+            const height = dropZone.clientHeight;
+            camera = new THREE.PerspectiveCamera(75, width / height, 0.1, 2000);
+            camera.position.z = 400;
+
+            renderer = new THREE.WebGLRenderer({ canvas: particleCanvas, alpha: true, antialias: true });
+            renderer.setSize(width, height);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+            pointsMaterial = new THREE.ShaderMaterial({
+                uniforms: {
+                    uTime: { value: 0 },
+                    uMouse: { value: new THREE.Vector2(-999, -999) },
+                    uRadius: { value: particleConfig.interactionRadius },
+                    uPushStrength: { value: particleConfig.pushStrength },
+                    uFlowStrength: { value: getFlowUniformValue(particleConfig.flowStrength) },
+                    uFlowSpeed: { value: particleConfig.flowSpeed }
+                },
+                vertexShader,
+                fragmentShader,
+                transparent: true,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false,
+                vertexColors: true
+            });
+
+            animate();
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (pointsMaterial) {
+                pointsMaterial.uniforms.uTime.value += 0.01;
+                pointsMaterial.uniforms.uMouse.value.lerp(mouse, 0.1);
+            }
+            applyTransformSpring();
+            renderer.render(scene, camera);
+        }
+
+        imageInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            uploadBtn.textContent = "Loading...";
+            const reader = new FileReader();
+            reader.onload = (event) => {
+                const result = event.target?.result;
+                if (typeof result !== 'string') {
+                    uploadBtn.textContent = "Upload Image";
+                    return;
+                }
+
+                const img = new Image();
+                img.onload = () => {
+                    if (!img.width || !img.height) {
+                        uploadBtn.textContent = "Upload Image";
+                        return;
+                    }
+
+                    const tempCanvas = document.createElement('canvas');
+                    const tCtx = tempCanvas.getContext('2d');
+                    if (!tCtx) {
+                        uploadBtn.textContent = "Upload Image";
+                        return;
+                    }
+
+                    const scale = Math.min(600 / img.width, 600 / img.height);
+                    tempCanvas.width = Math.max(1, Math.round(img.width * scale));
+                    tempCanvas.height = Math.max(1, Math.round(img.height * scale));
+                    tCtx.drawImage(img, 0, 0, tempCanvas.width, tempCanvas.height);
+                    imageData = tCtx.getImageData(0, 0, tempCanvas.width, tempCanvas.height);
+                    particleBounds = { width: tempCanvas.width, height: tempCanvas.height };
+                    generateParticles();
+                    updateStatus();
+                };
+                img.onerror = () => {
+                    uploadBtn.textContent = "Upload Image";
+                };
+                img.src = result;
+            };
+            reader.onerror = () => {
+                uploadBtn.textContent = "Upload Image";
+            };
+            reader.readAsDataURL(file);
+        });
+
+        function generateParticles() {
+            const { data, width, height } = imageData;
+            const targetCount = particleConfig.count;
+            const maxAttempts = targetCount * 14;
+            particles = [];
+            const centerX = width / 2, centerY = height / 2;
+            const maxDist = Math.sqrt(centerX**2 + centerY**2);
+
+            let attempts = 0;
+            while (particles.length < targetCount && attempts < maxAttempts) {
+                attempts++;
+                const x = Math.floor(Math.random() * width);
+                const y = Math.floor(Math.random() * height);
+                const idx = (y * width + x) * 4;
+                if (data[idx + 3] < 128) continue;
+
+                const maskStrength = getOrganicMaskStrength(x, y, width, height);
+                if (maskStrength <= 0 || Math.random() > maskStrength) continue;
+
+                const dx = x - centerX, dy = y - centerY;
+                const dist = Math.sqrt(dx*dx + dy*dy);
+                const radialBias = Math.pow(1 - dist/maxDist, 0.5);
+                if (Math.random() > radialBias * (0.45 + maskStrength * 0.55)) continue;
+
+                const lum = (0.2126 * data[idx] + 0.7152 * data[idx+1] + 0.0722 * data[idx+2]) / 255;
+                particles.push({ x: dx, y: -dy, z: (lum - 0.5) * particleConfig.depth, r: data[idx]/255, g: data[idx+1]/255, b: data[idx+2]/255, lum });
+            }
+
+            if (points) {
+                scene.remove(points);
+                pointsGeometry?.dispose();
+            }
+            pointsGeometry = new THREE.BufferGeometry();
+            const pos = new Float32Array(particles.length * 3);
+            const orig = new Float32Array(particles.length * 3);
+            const col = new Float32Array(particles.length * 3);
+            const bri = new Float32Array(particles.length);
+
+            particles.forEach((p, i) => {
+                pos[i*3] = p.x; pos[i*3+1] = p.y; pos[i*3+2] = p.z;
+                orig[i*3] = p.x; orig[i*3+1] = p.y; orig[i*3+2] = p.z;
+                col[i*3] = p.r; col[i*3+1] = p.g; col[i*3+2] = p.b;
+                bri[i] = p.lum;
+            });
+
+            pointsGeometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+            pointsGeometry.setAttribute('aOriginalPosition', new THREE.BufferAttribute(orig, 3));
+            pointsGeometry.setAttribute('color', new THREE.BufferAttribute(col, 3));
+            pointsGeometry.setAttribute('aBrightness', new THREE.BufferAttribute(bri, 1));
+
+            points = new THREE.Points(pointsGeometry, pointsMaterial);
+            points.rotation.x = transformState.rotationX;
+            points.rotation.y = transformState.rotationY;
+            points.scale.setScalar(transformState.scale);
+            scene.add(points);
+
+            uploadPlaceholder.classList.add('opacity-0');
+            setTimeout(() => {
+                uploadPlaceholder.classList.add('hidden');
+                particleCanvas.classList.remove('hidden');
+                setTimeout(() => particleCanvas.classList.add('opacity-100'), 50);
+                uploadBtn.textContent = "Replace Image";
+            }, 500);
+        }
+
+        function updateRepulsionPoint(e) {
+            const rect = dropZone.getBoundingClientRect();
+            const point = e.touches ? e.touches[0] : e;
+            if (!point || !rect.width || !rect.height) return;
+
+            const scaleX = particleBounds.width / rect.width;
+            const scaleY = particleBounds.height / rect.height;
+            mouse.x = (point.clientX - rect.left - rect.width / 2) * scaleX;
+            mouse.y = -(point.clientY - rect.top - rect.height / 2) * scaleY;
+        }
+
+        function clearRepulsionPoint() {
+            mouse.set(-9999, -9999);
+        }
+
+        function handlePointerStart(e) {
+            if (!imageData) return;
+            if (e.touches && e.touches.length >= 2) {
+                beginPinch(e.touches[0], e.touches[1]);
+                clearRepulsionPoint();
+            } else {
+                const point = e.touches ? e.touches[0] : e;
+                if (!point) return;
+                beginDrag(point.clientX, point.clientY);
+                clearRepulsionPoint();
+            }
+            if (e.cancelable) e.preventDefault();
+        }
+
+        function handlePointerMove(e) {
+            if (transformState.isPinching && e.touches && e.touches.length >= 2) {
+                updatePinch(e.touches[0], e.touches[1]);
+                clearRepulsionPoint();
+                if (e.cancelable) e.preventDefault();
+                return;
+            }
+
+            const point = e.touches ? e.touches[0] : e;
+            if (!point) return;
+
+            if (transformState.isDragging) {
+                updateDrag(point.clientX, point.clientY);
+                clearRepulsionPoint();
+                if (e.cancelable) e.preventDefault();
+                return;
+            }
+
+            updateRepulsionPoint(e);
+            if (e.cancelable) e.preventDefault();
+        }
+
+        function handleWheelZoom(e) {
+            if (!imageData) return;
+            transformState.targetScale = clampScale(
+                transformState.targetScale - Math.sign(e.deltaY) * transformState.wheelZoomStep
+            );
+            clearRepulsionPoint();
+            if (e.cancelable) e.preventDefault();
+        }
+
+        dropZone.addEventListener('mousedown', handlePointerStart);
+        window.addEventListener('mousemove', handlePointerMove);
+        window.addEventListener('mouseup', handlePointerEnd);
+        dropZone.addEventListener('mousemove', handlePointerMove);
+        dropZone.addEventListener('wheel', handleWheelZoom, { passive: false });
+        dropZone.addEventListener('touchstart', handlePointerStart, { passive: false });
+        dropZone.addEventListener('touchmove', handlePointerMove, { passive: false });
+        dropZone.addEventListener('touchend', handlePointerEnd);
+        dropZone.addEventListener('touchcancel', handlePointerEnd);
+        dropZone.addEventListener('mouseleave', clearRepulsionPoint);
+        window.addEventListener('resize', updateRendererSize);
+
+        uploadBtn.addEventListener('click', () => imageInput.click());
+        [particleCountControl, depthControl, interactionRadiusControl, flowStrengthControl, shapeRadiusControl, edgeNoiseControl].forEach((control) => {
+            control.style.pointerEvents = 'auto';
+            control.style.touchAction = 'pan-x';
+        });
+        bindControls();
+        updateStatus();
+        init();
+    </script>
+</body>
+</html>
